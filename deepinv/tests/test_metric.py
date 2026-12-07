@@ -27,6 +27,7 @@ FULL_REFERENCE_METRICS = [
     "CosineSimilarity",
     "GMSD",
     "QILV",
+    "HFEN",
     "RecoveryCoefficient",
 ]
 NO_REFERENCE_METRICS = [
@@ -82,6 +83,8 @@ def choose_full_reference_metric(metric_name, device, **kwargs) -> metric.Metric
         return metric.GMSD(**kwargs)
     elif metric_name == "QILV":
         return metric.QILV(**kwargs)
+    elif metric_name == "HFEN":
+        return metric.HFEN(**kwargs)
     elif metric_name == "RecoveryCoefficient":
         return metric.RecoveryCoefficient(**kwargs)
     else:
@@ -739,3 +742,112 @@ def test_qilv():
     # identical uniform images have zero local variance -> index is exactly 1
     x = torch.ones((2, 3, 32, 32))
     assert torch.equal(metric.QILV()(x, x), torch.ones(2))
+
+    # Reference values from the official MATLAB qilv.m (via a numpy port), computed on
+    # deterministic 48x48 8-bit images generated with np.random.default_rng(0)
+    rng = np.random.default_rng(0)
+    a = rng.random((48, 48)) * 255
+    b = np.clip(a + rng.normal(0, 20, a.shape), 0, 255)
+    ta = torch.from_numpy(a)[None, None]  # float64
+    tb = torch.from_numpy(b)[None, None]
+
+    # float64 matches the reference to machine precision
+    assert torch.isclose(
+        metric.QILV(max_pixel=255)(tb, ta),
+        torch.tensor(0.8783764749549098, dtype=torch.float64),
+        atol=1e-10,
+    )
+    # float32 within accumulation noise
+    assert torch.isclose(
+        metric.QILV(max_pixel=255)(tb.float(), ta.float()),
+        torch.tensor(0.8783764749549098),
+        atol=1e-4,
+    )
+    # ones window (square and rectangular), custom sigma, and [0,1] images with L=1
+    assert torch.isclose(
+        metric.QILV(max_pixel=255, window_type="ones", window_size=5)(tb, ta),
+        torch.tensor(0.8852233426524254, dtype=torch.float64),
+        atol=1e-10,
+    )
+    assert torch.isclose(
+        metric.QILV(max_pixel=255, window_type="ones", window_size=(5, 7))(tb, ta),
+        torch.tensor(0.8749282706673556, dtype=torch.float64),
+        atol=1e-10,
+    )
+    assert torch.isclose(
+        metric.QILV(max_pixel=255, window_sigma=2.0)(tb, ta),
+        torch.tensor(0.8784718890768576, dtype=torch.float64),
+        atol=1e-10,
+    )
+    assert torch.isclose(
+        metric.QILV()(tb / 255, ta / 255),
+        torch.tensor(0.9634851163225867, dtype=torch.float64),
+        atol=1e-10,
+    )
+
+    # higher is better: the noisy estimate scores lower than the clean image itself
+    assert metric.QILV(max_pixel=255)(tb, ta) < metric.QILV(max_pixel=255)(ta, ta)
+
+    # batch invariance: one score per batch element, identical for repeated samples
+    out = metric.QILV(max_pixel=255)(torch.cat([tb, tb]), torch.cat([ta, ta]))
+    assert out.shape == (2,) and torch.allclose(out, out[0].expand(2))
+
+
+def test_hfen():
+    # input validation
+    hfen = metric.HFEN()
+    with pytest.raises(ValueError, match="must be same shape"):
+        hfen(torch.ones((1, 1, 16, 16)), torch.ones((2, 1, 16, 16)))
+    with pytest.raises(ValueError, match="requires tensors of shape"):
+        hfen(torch.ones((16, 16)), torch.ones((16, 16)))
+
+    # identical images -> exactly 0
+    x = torch.rand((2, 3, 32, 32), generator=torch.Generator().manual_seed(0))
+    assert torch.equal(metric.HFEN()(x, x), torch.zeros(2))
+
+    # LoG kernel is zero-sum
+    k = metric.HFEN()._build_log_kernel(torch.device("cpu"), torch.float64).flatten()
+    assert torch.isclose(k.sum(), torch.tensor(0.0, dtype=torch.float64), atol=1e-12)
+
+    # Reference values from an independent numpy/scipy implementation of
+    # ||LoG(a)-LoG(b)||_2 / ||LoG(a)||_2, on deterministic 48x48 [0,1] images
+    rng = np.random.default_rng(0)
+    a = rng.random((48, 48))
+    b = np.clip(a + rng.normal(0, 0.1, a.shape), 0, 1)
+    ta = torch.from_numpy(a)[None, None]  # float64
+    tb = torch.from_numpy(b)[None, None]
+
+    assert torch.isclose(
+        metric.HFEN()(tb, ta),
+        torch.tensor(0.33964850366616633, dtype=torch.float64),
+        atol=1e-10,
+    )
+    # float32 within accumulation noise
+    assert torch.isclose(
+        metric.HFEN()(tb.float(), ta.float()),
+        torch.tensor(0.33964850366616633),
+        atol=1e-5,
+    )
+    # LoG params are exposed and change the result
+    assert torch.isclose(
+        metric.HFEN(log_sigma=0.5)(tb, ta),
+        torch.tensor(0.31601749606438034, dtype=torch.float64),
+        atol=1e-10,
+    )
+    assert torch.isclose(
+        metric.HFEN(log_kernel_size=7)(tb, ta),
+        torch.tensor(0.34200559420016086, dtype=torch.float64),
+        atol=1e-10,
+    )
+    assert torch.isclose(
+        metric.HFEN(log_kernel_size=(5, 7))(tb, ta),
+        torch.tensor(0.34164800321029914, dtype=torch.float64),
+        atol=1e-10,
+    )
+
+    # lower is better: the noisy estimate scores higher than the clean image itself
+    assert metric.HFEN()(tb, ta) > metric.HFEN()(ta, ta)
+
+    # batch invariance: one score per batch element, identical for repeated samples
+    out = metric.HFEN()(torch.cat([tb, tb]), torch.cat([ta, ta]))
+    assert out.shape == (2,) and torch.allclose(out, out[0].expand(2))

@@ -40,6 +40,7 @@ Full Reference Metrics
     deepinv.loss.metric.CosineSimilarity
     deepinv.loss.metric.GMSD
     deepinv.loss.metric.QILV
+    deepinv.loss.metric.HFEN
     deepinv.loss.metric.RecoveryCoefficient
     deepinv.loss.metric.NRMSE
 

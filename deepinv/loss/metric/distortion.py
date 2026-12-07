@@ -1,4 +1,5 @@
 from __future__ import annotations
+import math
 from typing import TYPE_CHECKING
 from functools import partial
 
@@ -1247,6 +1248,69 @@ class QILV(Metric):
 
         # average over channels, one score per batch element
         return (ind1 * ind2 * ind3).mean(dim=1)
+
+
+class HFEN(Metric):
+    r"""
+    High-Frequency Error Norm (HFEN) metric.
+
+    .. math::
+
+        \\text{HFEN}(\\hat{x},x) = \\frac{\\|\\mathrm{LoG}(x) - \\mathrm{LoG}(\\hat{x})\\|_2}{\\|\\mathrm{LoG}(x)\\|_2},
+
+    where :math:`\\mathrm{LoG}` is a Laplacian-of-Gaussian filter (zero-sum kernel) with
+    size ``log_kernel_size`` and standard deviation ``log_sigma``, applied with replicate
+    padding. Lower is better. Multi-channel images are scored per channel and averaged.
+
+    :param int, tuple[int, int] log_kernel_size: size of the LoG kernel. Default: 5. Odd sizes are recommended.
+    :param float log_sigma: standard deviation of the LoG kernel. Default: 1.0.
+    :param kwargs: see :class:`deepinv.loss.metric.Metric` for ``complex_abs``, ``train_loss``, ``reduction``, ``norm_inputs`` and ``center_crop``.
+    """
+
+    def __init__(
+        self,
+        log_kernel_size: int | tuple[int, int] = 5,
+        log_sigma: float = 1.0,
+        **kwargs,
+    ):
+        super().__init__(**kwargs)
+        self.log_kernel_size = log_kernel_size
+        self.log_sigma = log_sigma
+
+    def _build_log_kernel(self, device: torch.device, dtype: torch.dtype) -> Tensor:
+        """Build the zero-sum Laplacian-of-Gaussian kernel, of shape (1, 1, kh, kw)."""
+        size = (
+            (self.log_kernel_size, self.log_kernel_size)
+            if isinstance(self.log_kernel_size, int)
+            else tuple(self.log_kernel_size)
+        )
+        ax = [torch.arange(s, device=device, dtype=dtype) - (s - 1) / 2 for s in size]
+        yy, xx = torch.meshgrid(ax[0], ax[1], indexing="ij")
+        r2 = xx**2 + yy**2
+        s2 = self.log_sigma**2
+        kernel = (
+            -(1.0 / (math.pi * s2**2)) * (1 - r2 / (2 * s2)) * torch.exp(-r2 / (2 * s2))
+        )
+        kernel = kernel - kernel.mean()  # enforce zero-sum
+        return kernel.view(1, 1, *size)
+
+    def metric(self, x_net: Tensor, x: Tensor, *args, **kwargs) -> Tensor:
+        if x_net.shape != x.shape:
+            raise ValueError(
+                f"x_net and x must be same shape, but got {tuple(x_net.shape)} and {tuple(x.shape)}"
+            )
+        if x_net.ndim != 4:
+            raise ValueError(
+                f"HFEN requires tensors of shape (B, C, H, W). Got {tuple(x_net.shape)}"
+            )
+
+        kernel = self._build_log_kernel(x_net.device, x_net.dtype)
+        log_x_net = conv2d(x_net, kernel, padding="replicate")
+        log_x = conv2d(x, kernel, padding="replicate")
+
+        num = torch.linalg.vector_norm((log_x_net - log_x).flatten(2), dim=-1)
+        den = torch.linalg.vector_norm(log_x.flatten(2), dim=-1)
+        return (num / den).mean(dim=1)
 
 
 class RecoveryCoefficient(Metric):

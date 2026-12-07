@@ -119,6 +119,9 @@ Full reference metrics are used to measure the difference between the original `
    * - :class:`deepinv.loss.metric.QILV`
      - Quality Index based on Local Variance. Higher is better, in :math:`[0, 1]`.
 
+   * - :class:`deepinv.loss.metric.HFEN`
+     - High-Frequency Error Norm :math:`\\|\\mathrm{LoG}(x) - \\mathrm{LoG}(\\hat{x})\\|_2 / \\|\\mathrm{LoG}(x)\\|_2`. Lower is better.
+
    * - :class:`deepinv.loss.metric.RecoveryCoefficient`
      - :math:`\mathrm{RC}(\hat{x}, x) = \frac{\sum_{i \in \Omega} \hat{x}_i}{\sum_{i \in \Omega} x_i}`
 .. _no-reference-metrics:
