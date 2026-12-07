@@ -26,6 +26,7 @@ FULL_REFERENCE_METRICS = [
     "HaarPSI",
     "CosineSimilarity",
     "GMSD",
+    "QILV",
     "RecoveryCoefficient",
 ]
 NO_REFERENCE_METRICS = [
@@ -79,6 +80,8 @@ def choose_full_reference_metric(metric_name, device, **kwargs) -> metric.Metric
         return metric.CosineSimilarity(**kwargs)
     elif metric_name == "GMSD":
         return metric.GMSD(**kwargs)
+    elif metric_name == "QILV":
+        return metric.QILV(**kwargs)
     elif metric_name == "RecoveryCoefficient":
         return metric.RecoveryCoefficient(**kwargs)
     else:
@@ -721,3 +724,18 @@ def test_gmsd():
     x[:, :, :4] = 2
     out = gmsd(x_net, x)
     assert torch.isclose(out, torch.tensor((0.33,)), atol=3e-4)
+
+
+def test_qilv():
+    # input validation
+    qilv = metric.QILV()
+    with pytest.raises(ValueError, match="must be same shape"):
+        qilv(torch.ones((1, 1, 16, 16)), torch.ones((2, 1, 16, 16)))
+    with pytest.raises(ValueError, match="requires tensors of shape"):
+        qilv(torch.ones((16, 16)), torch.ones((16, 16)))
+    with pytest.raises(ValueError, match="window_type must be"):
+        metric.QILV(window_type="boxcar")
+
+    # identical uniform images have zero local variance -> index is exactly 1
+    x = torch.ones((2, 3, 32, 32))
+    assert torch.equal(metric.QILV()(x, x), torch.ones(2))

@@ -39,6 +39,7 @@ Full Reference Metrics
     deepinv.loss.metric.HaarPSI
     deepinv.loss.metric.CosineSimilarity
     deepinv.loss.metric.GMSD
+    deepinv.loss.metric.QILV
     deepinv.loss.metric.RecoveryCoefficient
     deepinv.loss.metric.NRMSE
 

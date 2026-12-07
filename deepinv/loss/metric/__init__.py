@@ -15,6 +15,7 @@ from .distortion import (
     HaarPSI,
     CosineSimilarity,
     GMSD,
+    QILV,
     RecoveryCoefficient,
 )
 from .perceptual import NIQE, LPIPS, BRISQUE, NIMA, BlurStrength, SharpnessIndex

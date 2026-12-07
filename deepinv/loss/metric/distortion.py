@@ -1136,6 +1136,119 @@ class GMSD(Metric):
         return gmsd_per_channel.mean(dim=-1)
 
 
+class QILV(Metric):
+    r"""
+    Quality Index based on Local Variance (QILV) metric, as proposed in :footcite:t:`aja2006image`.
+
+    Compares the global statistics (mean, standard deviation, covariance) of the local
+    variance maps of ``x_net`` and ``x``, making it sensitive to structural changes such as
+    blur. With ``V_1, V_2`` the local variance maps (estimated with a normalized window and
+    ``valid`` filtering), their means :math:`m_1, m_2`, standard deviations :math:`s_1, s_2`
+    and covariance :math:`s_{12}`:
+
+    .. math::
+
+        \\text{QILV} = \\frac{2 m_1 m_2 + C_1}{m_1^2 + m_2^2 + C_1}
+        \\cdot \\frac{2 s_1 s_2 + C_2}{s_1^2 + s_2^2 + C_2}
+        \\cdot \\frac{s_{12} + C_2/2}{s_1 s_2 + C_2/2},
+
+    with stability constants :math:`C_1 = (K_1 L)^2`, :math:`C_2 = (K_2 L)^2`. The index lies
+    in :math:`[0, 1]`, higher is better. Multi-channel images are scored per channel and averaged.
+
+    :param str window_type: window used for local statistics: ``"gaussian"`` (default) or ``"ones"`` (square averaging window).
+    :param int, tuple[int, int] window_size: window size. Default: 11. Odd sizes are recommended.
+    :param float window_sigma: standard deviation, only used when ``window_type="gaussian"``. Default: 1.5.
+    :param float max_pixel: maximum pixel value :math:`L` (e.g. 255 for 8-bit images). Default: 1.0.
+    :param tuple[float, float] K: stability constants :math:`(K_1, K_2)`. Default: (0.01, 0.03).
+    """
+
+    def __init__(
+        self,
+        window_type: str = "gaussian",
+        window_size: int | tuple[int, int] = 11,
+        window_sigma: float = 1.5,
+        max_pixel: float = 1.0,
+        K: tuple[float, float] = (0.01, 0.03),
+        **kwargs,
+    ):
+        super().__init__(**kwargs)
+        if window_type not in ("gaussian", "ones"):
+            raise ValueError("window_type must be 'gaussian' or 'ones'.")
+        self.window_type = window_type
+        self.window_size = window_size
+        self.window_sigma = window_sigma
+        self.max_pixel = max_pixel
+        self.K = K
+        self.lower_better = False
+
+    def invert_metric(self, m: Tensor) -> Tensor:
+        return 1.0 - m
+
+    def _build_window(self, device: torch.device, dtype: torch.dtype) -> Tensor:
+        """Build the normalized 2D window used for local statistics, of shape (1, 1, kh, kw)."""
+        size = (
+            (self.window_size, self.window_size)
+            if isinstance(self.window_size, int)
+            else tuple(self.window_size)
+        )
+        if self.window_type == "gaussian":
+            ax = [
+                torch.arange(s, device=device, dtype=dtype) - (s - 1) / 2 for s in size
+            ]
+            yy, xx = torch.meshgrid(ax[0], ax[1], indexing="ij")
+            window = torch.exp(-(xx**2 + yy**2) / (2 * self.window_sigma**2))
+            # replicate MATLAB fspecial: zero out entries below eps * max (double eps)
+            eps = torch.finfo(torch.float64).eps
+            window = torch.where(
+                window < eps * window.max(),
+                torch.zeros((), device=device, dtype=dtype),
+                window,
+            )
+        else:
+            window = torch.ones(size, device=device, dtype=dtype)
+        return (window / window.sum()).view(1, 1, *size)
+
+    def metric(self, x_net: Tensor, x: Tensor, *args, **kwargs) -> Tensor:
+        if x_net.shape != x.shape:
+            raise ValueError(
+                f"x_net and x must be same shape, but got {tuple(x_net.shape)} and {tuple(x.shape)}"
+            )
+        if x_net.ndim != 4:
+            raise ValueError(
+                f"QILV requires tensors of shape (B, C, H, W). Got {tuple(x_net.shape)}"
+            )
+
+        window = self._build_window(x_net.device, x_net.dtype)
+        L = self.max_pixel
+        C1 = (self.K[0] * L) ** 2
+        C2 = (self.K[1] * L) ** 2
+
+        # Local means and variances with 'valid' filtering, as in the MATLAB filter2(..., 'valid')
+        M1 = conv2d(x_net, window, padding="valid")
+        M2 = conv2d(x, window, padding="valid")
+        V1 = conv2d(x_net**2, window, padding="valid") - M1**2
+        V2 = conv2d(x**2, window, padding="valid") - M2**2
+
+        # Global statistics of the local variance maps.
+        # std uses correction=1 (N-1), matching MATLAB's default std.
+        dims = (-2, -1)
+        m1 = V1.mean(dim=dims)
+        m2 = V2.mean(dim=dims)
+        s1 = V1.std(dim=dims)
+        s2 = V2.std(dim=dims)
+        s12 = (
+            (V1 - m1.unsqueeze(-1).unsqueeze(-1))
+            * (V2 - m2.unsqueeze(-1).unsqueeze(-1))
+        ).mean(dim=dims)
+
+        ind1 = (2 * m1 * m2 + C1) / (m1**2 + m2**2 + C1)
+        ind2 = (2 * s1 * s2 + C2) / (s1**2 + s2**2 + C2)
+        ind3 = (s12 + C2 / 2) / (s1 * s2 + C2 / 2)
+
+        # average over channels, one score per batch element
+        return (ind1 * ind2 * ind3).mean(dim=1)
+
+
 class RecoveryCoefficient(Metric):
     r"""
     Recovery Coefficient metric used in emission tomography.
